@@ -40,7 +40,7 @@ iPhone(SIP 6002) ──Tailscale──> Asterisk(docker, host network)
 | `render-config.sh` | 由範本 + `.sip-secrets.env` 生成 `pjsip.conf`（Python 安全置換 + 自動填 Tailscale IP） |
 | `.sip-secrets.env` | SIP 密碼（**gitignore**，不進 repo，值用雙引號包） |
 | `asoundrc.example` | baresip 用的固定-16k snd-aloop PCM 定義（放 `~/.asoundrc`） |
-| `systemd/` | 四個 unit：`phone-baresip`、`phone-bridge-glue`、`phone-sco-bridge`、`phone-wbs-off` |
+| `systemd/` | 三個 unit：`phone-baresip`、`phone-bridge-glue`、`phone-sco-bridge` |
 | `test_glue_statemachine.py` | 狀態機單元測試（來電搶接 / 反向掛斷 / 佇列；不碰真實連線） |
 
 ## 安全（CC review 後強化）
@@ -104,12 +104,11 @@ audio_source   alsa,pb_cap
 ```bash
 # 1. bluealsa 停用 mSBC/LC3（override 已在 systemd/bluealsa-override.conf）
 #    ExecStart=... -p hfp-ofono --codec=-mSBC --codec=-LC3-SWB
-# 2. btmgmt 關 WBS（開機持久化 → systemd/phone-wbs-off.service, enable 到 bluetooth.target）
-#    btmgmt power off; btmgmt wbs off; btmgmt power on
-# 3. sco-bridge.sh 的 alsaloop 加 -n（alsa-lib resample）處理 loopback 16k ↔ SCO 8k
+# 2. sco-bridge.sh 的 alsaloop 加 -n（alsa-lib resample）處理 loopback 16k ↔ SCO 8k
 sudo systemctl restart bluealsa; sudo systemctl restart ofono; bluetoothctl connect <MAC>
 ```
 注意：`btmgmt wbs off` 對 oFono 2.18 的 codec 協商無效（oFono 自己宣告 mSBC），**真正降 CVSD 靠 bluealsa `--codec=-mSBC`**。
+也**別**做 `btmgmt power off` 的開機 unit（曾叫 phone-wbs-off.service）：開機時 `btmgmt power off` 會卡在 mgmt 命令不回 → oneshot 永遠停在 activating → 每次關機都被它拖住。
 注意：alsaloop **不能**用 `plug:bluealsa:DEV=...` 前綴（ALSA 無法 parse 帶參數的 `plug:` device），要用 `-n`。
 
 ### rate 不匹配坑（對方聽到變調 + 迴音）
@@ -135,7 +134,6 @@ docker compose up -d
 # 4. 裝並啟用 systemd unit(user + system)
 cp systemd/phone-baresip.service systemd/phone-bridge-glue.service systemd/phone-sco-bridge.service ~/.config/systemd/user/
 systemctl --user daemon-reload && systemctl --user enable --now phone-sco-bridge phone-baresip phone-bridge-glue
-sudo cp systemd/phone-wbs-off.service /etc/systemd/system/ && sudo systemctl enable phone-wbs-off
 
 # 5. SMS inbound 若對外:設 webhook secret
 #    在 ~/sms-bridge/.secrets.env 加 SMS_INBOUND_SECRET="長隨機字串",手機 app webhook 帶 ?secret= 或 header
